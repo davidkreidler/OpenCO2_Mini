@@ -14,6 +14,7 @@ float temperature = 0.0f;
 float humidity = 0.0f;
 uint16_t sensorStatus = 0;
 static int64_t lastMeasurementTimeMs = 0;
+static unsigned long lastHttp = 0;
 
 #define FIRMWARE_VERSION "v1.6"
 
@@ -57,7 +58,7 @@ bool wifiConnectRequested = false;
 unsigned long lastReconnectAttempt = 0;
 
 float getTemperatureOffset() {
-  return (WiFi.status() == WL_CONNECTED) ? -15.0f : -7.0f;
+  return (WiFi.status() == WL_CONNECTED) ? -16.0f : -7.0f;
 }
 
 void setLED(uint16_t co2) {
@@ -347,7 +348,10 @@ void loop() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    server.handleClient();
+    if (millis() - lastHttp > 200) {
+      server.handleClient();
+      lastHttp = millis();
+    }
   } else if (wifiConnectRequested) {
     wifiConnectRequested = false;
     loadCredentials();
@@ -355,7 +359,6 @@ void loop() {
     unsigned long now = millis();
     if (now - lastReconnectAttempt >= 15000) {
       lastReconnectAttempt = now;
-      //WiFi.begin(ssid, pass);
       WiFi.reconnect();
     }
   }
@@ -416,6 +419,7 @@ void loadCredentials() {
   WiFi.disconnect(true);
   delay(200);
   WiFi.begin(ssid, pass);
+  WiFi.setSleep(true); 
   if (!initDone) initOnce();
 }
 
