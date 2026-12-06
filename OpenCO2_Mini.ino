@@ -10,13 +10,13 @@ Preferences preferences;
 
 SensirionI2cStcc4 sensor;
 int16_t co2 = 0;
-float temperature = 0.0f;
-float humidity = 0.0f;
+float avgTemperature, temperature = 0.0f;
+float avgHumidity, humidity = 0.0f;
 uint16_t sensorStatus = 0;
 static int64_t lastMeasurementTimeMs = 0;
 static unsigned long lastHttp = 0;
 
-#define FIRMWARE_VERSION "v1.6"
+#define FIRMWARE_VERSION "v1.7"
 
 #define BUTTON GPIO_NUM_0
 #define SCL GPIO_NUM_13
@@ -35,6 +35,8 @@ FirmwareMSC MSC_Update;
 Adafruit_NeoPixel pixels = Adafruit_NeoPixel(1, LED, NEO_GRB + NEO_KHZ800);  // numLEDs, PIN
 
 #include <WiFi.h>
+#include <esp_wifi.h>
+#include <esp_pm.h>
 #include "SensirionUptBleServer.h"
 #include "bleServices/SettingsBleService.h"
 #include "bleServices/FrcBleService.h"
@@ -58,7 +60,7 @@ bool wifiConnectRequested = false;
 unsigned long lastReconnectAttempt = 0;
 
 float getTemperatureOffset() {
-  return (WiFi.status() == WL_CONNECTED) ? -16.0f : -7.0f;
+  return (WiFi.status() == WL_CONNECTED) ? -17.0f : -7.0f;
 }
 
 void setLED(uint16_t co2) {
@@ -112,8 +114,8 @@ String GenerateMetrics() {
   String id = "{id=\"Open CO2 Mini\",mac=\"" + WiFi.macAddress() + "\"}";
   String msg;
   msg += "# HELP rco2 CO2 value, in ppm\n# TYPE rco2 gauge\nrco2" + id + String(co2) + "\n";
-  msg += "# HELP atmp Temperature, in degrees Celsius\n# TYPE atmp gauge\natmp" + id + String(temperature) + "\n";
-  msg += "# HELP rhum Relative humidity, in percent\n# TYPE rhum gauge\nrhum" + id + String(humidity) + "\n";
+  msg += "# HELP atmp Temperature, in degrees Celsius\n# TYPE atmp gauge\natmp" + id + String(avgTemperature) + "\n";
+  msg += "# HELP rhum Relative humidity, in percent\n# TYPE rhum gauge\nrhum" + id + String(avgHumidity) + "\n";
   return msg;
 }
 void HandleRoot() {
@@ -203,7 +205,7 @@ void setup() {
   error = sensor.performSelfTest(testResult);
   if (error) {
     // Communication error -> Raspberry
-    pixels.setPixelColor(0, pixels.Color(255, 0, 125));
+    pixels.setPixelColor(0, pixels.Color(227, 11, 93));
     pixels.show();
     esp_light_sleep_start();
   }
@@ -294,8 +296,16 @@ void loop() {
       delay(500);
       return;
     } else {
-      humidity = calculateHumidityOffset(temperature, humidity);
-      temperature += getTemperatureOffset();
+      float correctedTemperature = temperature + getTemperatureOffset();
+      float correctedHumidity = calculateHumidityOffset(temperature, humidity);
+
+      if (lastMeasurementTimeMs == 0) {
+        avgTemperature = correctedTemperature;
+        avgHumidity    = correctedHumidity;
+      } else {
+        avgTemperature += 0.0327869 * (correctedTemperature - avgTemperature);
+        avgHumidity    += 0.0327869 * (correctedHumidity - avgHumidity);
+      }
       lastMeasurementTimeMs = millis();
 
       setLED(co2);
@@ -304,10 +314,10 @@ void loop() {
       Serial.print(co2);
       Serial.print("\t");
       Serial.print("Temperature:");
-      Serial.print(temperature);
+      Serial.print(avgTemperature);
       Serial.print("\t");
       Serial.print("Humidity:");
-      Serial.println(humidity);
+      Serial.println(avgHumidity);
 #endif /* ENABLE_SERIAL_PRINTS */
       if (digitalRead(BUTTON) == 0) {
         MSC_Update.begin();
@@ -341,14 +351,14 @@ void loop() {
       }
 
       uptBleServer.writeValueToCurrentSample(co2, core::SignalType::CO2_PARTS_PER_MILLION);
-      uptBleServer.writeValueToCurrentSample(temperature, core::SignalType::TEMPERATURE_DEGREES_CELSIUS);
-      uptBleServer.writeValueToCurrentSample(humidity, core::SignalType::RELATIVE_HUMIDITY_PERCENTAGE);
+      uptBleServer.writeValueToCurrentSample(avgTemperature, core::SignalType::TEMPERATURE_DEGREES_CELSIUS);
+      uptBleServer.writeValueToCurrentSample(avgHumidity, core::SignalType::RELATIVE_HUMIDITY_PERCENTAGE);
       uptBleServer.commitSample();
     }
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    if (millis() - lastHttp > 200) {
+    if (millis() - lastHttp > 1000) {
       server.handleClient();
       lastHttp = millis();
     }
@@ -362,9 +372,10 @@ void loop() {
       WiFi.reconnect();
     }
   }
-  delay(90); 
+  delay(150); 
   // Android bad: 60 good: 80
   // iOS sometimes bad: 80 good: 90
+  // iOS 27: bad 130 goood: 150
 
   if (uptBleServer.hasConnectedDevices() || WiFi.status() == WL_CONNECTED){
     uptBleServer.handleDownload();
@@ -416,9 +427,36 @@ void loadCredentials() {
 #endif
   WiFi.onEvent(WiFiStationConnected,    ARDUINO_EVENT_WIFI_STA_CONNECTED);
   WiFi.onEvent(WiFiStationDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-  WiFi.disconnect(true);
+  WiFi.disconnect(true, true);
   delay(200);
+
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  //esp_wifi_stop(); // BAD
+  
+  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+  cfg.ampdu_rx_enable = false;
+  cfg.ampdu_tx_enable = false;
+  esp_wifi_init(&cfg);
+
+  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20);
+  //esp_wifi_set_max_tx_power(28); //test removal
+  //delay(100); //todo remove
+
+  wifi_config_t wifi_config;
+  esp_wifi_get_config(WIFI_IF_STA, &wifi_config);
+  wifi_config.sta.listen_interval = 10;
+  esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+
+  esp_pm_config_t pm_config = {
+      .max_freq_mhz = 80,
+      .min_freq_mhz = 10,
+      .light_sleep_enable = true
+  };
+  esp_pm_configure(&pm_config);
+
   WiFi.begin(ssid, pass);
+  esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
   WiFi.setSleep(true); 
   if (!initDone) initOnce();
 }
