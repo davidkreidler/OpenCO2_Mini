@@ -88,7 +88,8 @@ Copy the file to the USB mass storage device.
 
 # Arduino IDE Installation
 [Install the ESP32-S3 support for Arduino IDE](https://espressif-docs.readthedocs-hosted.com/projects/arduino-esp32/en/latest/installing.html)
-Choose `ESP32S3 Dev Module` under `Tools -> Board -> esp32`
+Use esp32 board package version 4.0.0 or newer and choose `ESP32S3 Dev Module` under `Tools -> Board -> esp32`
+Choose `80MHz (WiFi)` under `Tools -> CPU Frequency` to save energy
 Connect the Sensor via USB-C while pressing the button and choose the new Port under `Tools -> Port`
 
 # Dependencies

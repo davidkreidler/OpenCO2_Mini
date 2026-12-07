@@ -51,10 +51,8 @@ ble_server::UptBleServer uptBleServer(lib, core::T_RH_CO2_ALT);
 bool frcRequested = false;
 int16_t reference_co2_level;
 
-#include <WebServer.h>
 const int port = 9925;
-WebServer server(port);
-bool initDone = false;
+WiFiServer server(port);  // minimal HTTP server for the metrics, WebServer does not fit into the app partition with arduino-esp32 4.0.0
 bool wifiGotDisconnected = false;
 bool wifiConnectRequested = false;
 unsigned long lastReconnectAttempt = 0;
@@ -118,21 +116,23 @@ String GenerateMetrics() {
   msg += "# HELP rhum Relative humidity, in percent\n# TYPE rhum gauge\nrhum" + id + String(avgHumidity) + "\n";
   return msg;
 }
-void HandleRoot() {
-  server.send(200, "text/plain", GenerateMetrics());
+// answers GET / and GET /metrics with the Prometheus metrics, everything else with 404
+void handleHttpClient() {
+  WiFiClient client = server.accept();
+  if (!client) return;
+  String request = client.readStringUntil('\n');  // e.g. "GET /metrics HTTP/1.1"
+  while (client.connected() && client.readStringUntil('\n').length() > 1) {}  // skip the headers
+  bool known = request.startsWith("GET / ") || request.startsWith("GET /metrics ");
+  String body = known ? GenerateMetrics() : String("Not found\n");
+  client.print(String(known ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") +
+               "\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " + body.length() + "\r\n\r\n" + body);
+  client.stop();
 }
 
 float calculateHumidityOffset(float temperature, float humidity) {
   float T2 = temperature + getTemperatureOffset();
   float m = 17.625f, Tn = 243.21f;
   return humidity * exp(m * Tn * ((temperature - T2) / ((Tn + temperature) * (Tn + T2))));
-}
-
-void initOnce() {
-  server.on("/", HandleRoot);
-  server.on("/metrics", HandleRoot);
-  server.begin();
-  initDone = true;
 }
 
 void rainbowMode() {
@@ -359,7 +359,7 @@ void loop() {
 
   if (WiFi.status() == WL_CONNECTED) {
     if (millis() - lastHttp > 1000) {
-      server.handleClient();
+      handleHttpClient();
       lastHttp = millis();
     }
   } else if (wifiConnectRequested) {
@@ -427,17 +427,13 @@ void loadCredentials() {
 #endif
   WiFi.onEvent(WiFiStationConnected,    ARDUINO_EVENT_WIFI_STA_CONNECTED);
   WiFi.onEvent(WiFiStationDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  server.stop();  // close the socket before WIFI_OFF destroys the netif (arduino-esp32 4.0.0), harmless if not started yet
   WiFi.disconnect(true, true);
   delay(200);
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   //esp_wifi_stop(); // BAD
-  
-  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-  cfg.ampdu_rx_enable = false;
-  cfg.ampdu_tx_enable = false;
-  esp_wifi_init(&cfg);
 
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20);
   //esp_wifi_set_max_tx_power(28); //test removal
@@ -458,7 +454,7 @@ void loadCredentials() {
   WiFi.begin(ssid, pass);
   esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
   WiFi.setSleep(true); 
-  if (!initDone) initOnce();
+  server.begin();
 }
 
 void nameChangeRequestCallback(const std::string &newName) {
